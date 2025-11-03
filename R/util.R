@@ -19,27 +19,3 @@ safe_fread <- function(path, ...) {
   data.table::fread(path, ...)
 }
 
-#' Ensure required columns exist
-#' @keywords internal
-ensure_cols <- function(DT, cols) {
-  miss <- setdiff(cols, names(DT))
-  if (length(miss)) stop(sprintf("Missing required columns: %s", paste(miss, collapse=",")))
-  invisible(TRUE)
-}
-
-#' Convert ISO time column to POSIXct (UTC)
-#' @keywords internal
-as_utc <- function(x) as.POSIXct(x, tz = "UTC")
-
-#' Pretty head for printing
-#' @keywords internal
-phead <- function(x, n = 5) {
-  if (inherits(x, "data.table")) return(utils::head(x, n))
-  utils::head(x, n)
-}
-
-#' Safe quantiles
-#' @keywords internal
-q1 <- function(x) stats::quantile(x, 0.25, na.rm = TRUE, type = 7)
-#' @keywords internal
-q3 <- function(x) stats::quantile(x, 0.75, na.rm = TRUE, type = 7)
