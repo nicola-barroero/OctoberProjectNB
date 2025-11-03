@@ -1,0 +1,262 @@
+---
+title: "Programming_OctoberProject"
+author: "Barroero Nicola"
+output:
+  html_document:
+    toc: true
+    toc_depth: 3
+    number_sections: true
+params:
+  data_dir: "/data"
+  out_dir: "/out"
+  user_wd: NULL
+---
+
+```{r setup, include=FALSE}
+# Setup Environment and Paths
+library(OctoberProjectNB)
+library(data.table)
+library(ggplot2)
+library(knitr)
+
+# Retrieve parameters
+data_dir <- params$data_dir
+out_dir  <- params$out_dir
+user_wd  <- params$user_wd %||% getwd()
+
+# Resolve relative path to absolute
+if (!dir.exists(data_dir)) {
+  data_dir <- file.path(user_wd, data_dir)
+}
+data_dir <- normalizePath(data_dir, winslash = "/", mustWork = TRUE)
+
+if (!dir.exists(out_dir)) {
+  out_dir <- file.path(user_wd, out_dir)
+  dir.create(out_dir, recursive = TRUE)
+}
+out_dir <- normalizePath(out_dir, winslash = "/", mustWork = FALSE)
+
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+message("📂 Using data_dir: ", data_dir)
+message("📁 Using out_dir: ", out_dir)
+```
+
+# 1. Introduction
+
+This analysis document executes the **OctoberProjectNB** workflow end-to-end.  
+The goal is to demonstrate efficient, modular data processing and biological integration using high-performance `data.table` pipelines.
+
+The pipeline covers:
+- **Clinical and laboratory data normalization**
+- **Temporal vital sign correlation**
+- **Genomic and ATAC-seq interval mapping**
+- **Variant-to-gene mapping**
+- **Cohort integration**
+- **Single-cell cluster annotation**
+
+Only summary outputs (first 3–5 rows) are printed for brevity.
+
+---
+
+# 2. Load Data
+
+```{r}
+counts_long <- fread(file.path(data_dir, "bulk_counts_long.csv"))
+counts_wide <- fread(file.path(data_dir, "bulk_counts_wide.csv"))
+meta        <- fread(file.path(data_dir, "sample_metadata.csv"))
+labs        <- fread(file.path(data_dir, "clinical_labs.csv"))
+refs        <- fread(file.path(data_dir, "lab_reference_ranges.csv"))
+vitals      <- fread(file.path(data_dir, "vitals_time_series.csv"))
+peaks       <- fread(file.path(data_dir, "atac_peaks.bed.csv"))
+genes       <- fread(file.path(data_dir, "gene_annotation.bed.csv"))
+variants    <- fread(file.path(data_dir, "variants.csv"))
+cohortA     <- fread(file.path(data_dir, "cohortA_samples.csv"))
+cohortB     <- fread(file.path(data_dir, "cohortB_samples.csv"))
+integ       <- fread(file.path(data_dir, "annotated_GSM3516673_normal_annotated_GSM3516672_tumor_SeuratIntegration.csv"))
+celltypes   <- fread(file.path(data_dir, "nt_combined_clustering.output.csv"))
+
+head(counts_long, 5)
+```
+
+---
+
+# 3. Task 1 – Bulk RNA-seq Filtering and Aggregation
+
+Filters RNA counts to treated samples and computes per-gene mean and median expression.  
+Implemented using both base R and `data.table` methods.
+
+```{r}
+t1 <- task01_dt(counts_long, meta)
+head(t1$dt_result, 5)
+```
+
+---
+
+# 4. Task 2 – Log2 and QC Columns
+
+Adds log2-transformed counts and QC classification based on gene-specific thresholds.
+
+```{r}
+t2 <- task02_dt(counts_long)
+head(t2$dt_result, 5)
+```
+
+---
+
+# 5. Task 3 – Key-based Joins and Indexing
+
+Evaluates efficiency of indexed joins (`setkey()` and secondary indices).
+
+```{r}
+t3 <- task03_04_dt(counts_long, meta)
+head(t3$dt_result$per_patient_totals, 5)
+```
+
+---
+
+# 6. Task 4 – Per-Patient Aggregation and Top Genes
+
+Aggregates counts per patient and identifies top 10 genes by average expression per condition.
+
+```{r}
+t4 <- task03_04_dt(counts_long, meta)
+head(t4$dt_result$top10_genes, 5)
+```
+
+---
+
+# 7. Task 5 – Clinical Lab Classification
+
+Classifies lab values as “normal” or “out_of_range” using non-equi joins (`value >= lower & value <= upper`),  
+then summarizes abnormal rates by patient and lab.
+
+```{r}
+t5 <- task05_dt(labs, refs)
+head(t5$dt_result$by_patient, 5)
+```
+
+---
+
+# 8. Task 6 – Vitals Matching by Time Proximity
+
+Matches each lab draw with nearest vital sign measurements (HR, SBP) via rolling joins,  
+computes lag in minutes, and correlates CRP vs HR/SBP by patient.
+
+```{r}
+t6 <- task06_dt(labs, vitals)
+head(t6$dt_result$correlations, 5)
+```
+
+---
+
+# 9. Task 7 – ATAC Peak Filtering
+
+Extracts peaks on `chr2` with start positions between 2–4 Mb,  
+then returns the top 50 peaks ranked by score.
+
+```{r}
+t7 <- task07_dt(peaks)
+head(t7$dt_result, 5)
+```
+
+---
+
+# 10. Task 8 – Gene Expression Robust Statistics
+
+Computes robust per-condition statistics (mean, median, Q1/Q3) and retains genes  
+where treated mean ≥ 2× control mean.
+
+```{r}
+t8 <- task08_dt(counts_long, meta)
+head(t8$dt_result, 5)
+```
+
+---
+
+# 11. Task 9 – Long-Wide Transformations
+
+Converts the expression matrix wide → long → wide, adds per-sample totals,  
+and outputs gene × condition mean tables suitable for plotting.
+
+```{r}
+t9 <- task09_dt(counts_wide)
+head(t9$dt_result, 5)
+```
+
+---
+
+# 12. Task 10 – Peak-to-Gene Overlap Mapping
+
+Maps ATAC peaks to gene bodies using `foverlaps()`,  
+calculates overlap length, and reports the top 20 genes by total overlap bp.
+
+```{r}
+t10 <- task10_dt(peaks, genes)
+head(t10$dt_result$top_genes, 5)
+```
+
+---
+
+# 13. Task 11 – Variant Impact Mapping
+
+Converts SNP positions to 1-bp intervals, finds overlaps with gene intervals,  
+and summarizes HIGH-impact variant counts per gene and per sample.
+
+```{r}
+t11 <- task11_dt(variants, genes)
+head(t11$dt_result$high_gene_sample, 5)
+```
+
+---
+
+# 14. Task 12 – Cohort Combination and Analysis
+
+Combines cohort metadata from two studies using  
+`rbindlist(use.names = TRUE, fill = TRUE)` and computes per-cohort means of top 100 most variable genes.
+
+```{r}
+t12 <- task12_dt(cohortA, cohortB, counts_long)
+head(t12$dt_result$by_cohort_condition, 5)
+```
+
+---
+
+# 15. Task 13 – Final Integration: Clusters, Cell Types, and Tissue Origin
+
+Associates integration clusters with cell types and tissue origin (Normal/Tumor),  
+computes normalized proportions, and visualizes distributions.
+
+```{r}
+t13 <- task13_dt(integ, celltypes)
+
+head(t13$dt_result$combined_table, 5)
+head(t13$dt_result$summary_table, 5)
+```
+
+```{r, fig.width=10, fig.height=6}
+t13$dt_result$plot
+```
+
+---
+
+# 16. Summary of Results
+
+- Clinical–genomic integration is achieved through deterministic joins.
+- Temporal alignment of labs and vitals identifies physiologic associations (Task 6).
+- Genomic overlaps (Tasks 7–10) quantify regulatory and mutational burden.
+- Cohort-level and single-cell integration (Tasks 12–13) reveal distinct tumor-normal cellular compositions.
+
+All outputs are exported as `data.table` objects suitable for downstream statistical or visualization pipelines.
+
+---
+
+# 17. Reproducibility Information
+
+```{r}
+# Capture and save session info
+session <- capture.output(sessionInfo())
+writeLines(session, file.path(out_dir, "sessionInfo.txt"))
+sessionInfo()
+```
+
+

@@ -1,0 +1,11 @@
+^.*\.Rproj$
+^\.Rproj\.user$
+^\.git$
+^\.github$
+^Dockerfile$
+^entrypoint\.sh$
+^inst/report/analysis\.html$
+^out$
+^data$
+
+devtools::document()

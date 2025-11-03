@@ -1,0 +1,246 @@
+---
+title: "Integrated Multi-Omics Analysis Workflow (OctoberProjectNB)"
+author: "Nicola"
+date: "`r Sys.Date()`"
+output:
+  rmarkdown::html_vignette:
+    toc: true
+    toc_depth: 2
+vignette: >
+  %\VignetteIndexEntry{Integrated Multi-Omics Analysis Workflow}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment = "#>",
+  warning = FALSE,
+  message = FALSE
+)
+library(OctoberProjectNB)
+library(data.table)
+library(ggplot2)
+```
+
+# 1. Introduction
+
+The **OctoberProjectNB** package implements a complete, modular analysis pipeline for multi-omics integration using `data.table`.\
+It spans **clinical laboratory data**, **temporal vital sign matching**, **ATAC-seq and gene annotation analysis**, **variant-to-gene mapping**, and **single-cell integration**.
+
+Each module (`task01_dt` through `task13_dt`) represents a reproducible, independent analytical step designed for both clarity and computational efficiency.
+
+This vignette demonstrates how the modules connect into a single workflow — from **raw input tables** to **biological interpretation** of tumor vs normal tissue composition.
+
+------------------------------------------------------------------------
+
+# 2. Workflow Overview
+
+The pipeline processes multiple heterogeneous datasets in sequence:
+
+```         
+Clinical Labs → Reference Ranges → Temporal Vitals → Genomics → Variant Mapping → Cell Integration
+```
+
+Each "Task" progressively refines and merges biological information:
+
+| Task Range | Category | Purpose |
+|---------------------------|-----------------------|---------------------|
+| 1–5 | Clinical | Normalize lab values, define abnormality, summarize by patient and test |
+| 6 | Temporal | Match vitals to lab draws and correlate physiological data |
+| 7–10 | Genomic | Handle ATAC peaks, gene annotation, and expression statistics |
+| 11–12 | Variant/Cohort | Map variants to genes and merge sample metadata |
+| 13 | Single-cell Integration | Link clusters, cell types, and tissue origin |
+
+------------------------------------------------------------------------
+
+# 3. Data Preparation
+
+```{r}
+# Example dataset loading (replace with your actual paths)
+counts_long <- fread("data/bulk_counts_long.csv")
+meta         <- fread("data/sample_metadata.csv")
+peaks        <- fread("data/atac_peaks.bed.csv")
+genes        <- fread("data/gene_annotation.bed.csv")
+variants     <- fread("data/variants.csv")
+integration  <- fread("data/annotated_GSM3516673_normal_annotated_GSM3516672_tumor_SeuratIntegration.csv")
+celltypes    <- fread("data/nt_combined_clustering.output.csv")
+```
+
+### Data Dictionary (excerpt)
+
+| Dataset | Key Columns | Biological Meaning |
+|------------------|-----------------------|--------------------------------|
+| `counts_long` | gene, sample_id, count | RNA-seq gene-level counts per sample |
+| `meta` | sample_id, condition, batch | Metadata describing sample grouping |
+| `peaks` | chr, start, end, score | ATAC-seq chromatin accessibility peaks |
+| `genes` | chr, start, end, gene | Gene genomic coordinates |
+| `variants` | sample_id, chr, pos, ref, alt, impact | SNP calls and functional annotation |
+| `integration` | cell, integration_cluster | Integrated single-cell cluster IDs |
+| `celltypes` | cell, cell_type, sample_type | Cell-type labels and tissue origin |
+
+------------------------------------------------------------------------
+
+# 4. Task Modules Demonstration
+
+## 4.1 Clinical Data Harmonization (Tasks 1–5)
+
+```{r}
+t5 <- task05_dt(counts_long, meta)
+head(t5$dt_result$by_lab)
+```
+
+**Goal:** Normalize laboratory measurements against reference intervals using non-equi joins (`value >= lower & value <= upper`), and compute abnormality rates.
+
+------------------------------------------------------------------------
+
+## 4.2 Temporal Correlation Analysis (Task 6)
+
+```{r}
+vitals <- fread("data/vitals_time_series.csv")
+labs   <- fread("data/clinical_labs.csv")
+
+t6 <- task06_dt(labs, vitals)
+head(t6$dt_result$correlations)
+```
+
+**Concept:** For each lab measurement, find the *nearest* heart rate (HR) and systolic blood pressure (SBP) readings using rolling joins (`roll="nearest"`).\
+Then, compute the correlation between CRP and HR/SBP per patient.
+
+------------------------------------------------------------------------
+
+## 4.3 Genomic Region Analysis (Tasks 7–10)
+
+### Slice ATAC peaks on chr2 between 2–4 Mb (Task 7)
+
+```{r}
+t7 <- task07_dt(peaks)
+head(t7$dt_result)
+```
+
+### Expression summaries and condition contrasts (Task 8)
+
+```{r}
+t8 <- task08_dt(counts_long, meta)
+head(t8$dt_result)
+```
+
+### Wide–long–wide transformations for plotting (Task 9)
+
+```{r}
+counts_wide <- fread("data/bulk_counts_wide.csv")
+t9 <- task09_dt(counts_wide)
+head(t9$dt_result)
+```
+
+### ATAC–gene overlap and total coverage per gene (Task 10)
+
+```{r}
+t10 <- task10_dt(peaks, genes)
+head(t10$dt_result$top_genes)
+```
+
+------------------------------------------------------------------------
+
+## 4.4 Variant–Gene Integration (Task 11)
+
+```{r}
+t11 <- task11_dt(variants, genes)
+head(t11$dt_result$high_gene_sample)
+```
+
+**Summary:**\
+Converts variant positions to 1-bp intervals, overlaps them with gene coordinates, and counts the number of *HIGH-impact* variants per gene and sample.
+
+------------------------------------------------------------------------
+
+## 4.5 Cohort Integration (Task 12)
+
+```{r}
+cohortA <- fread("data/cohortA_samples.csv")
+cohortB <- fread("data/cohortB_samples.csv")
+
+t12 <- task12_dt(cohortA, cohortB, counts_long)
+head(t12$dt_result$by_cohort_condition)
+```
+
+**Purpose:**\
+Safely merge cohort metadata using `rbindlist(use.names = TRUE, fill = TRUE)`, ensure column alignment, and compute mean counts per cohort × condition for the 100 most variable genes.
+
+------------------------------------------------------------------------
+
+## 4.6 Final Single-Cell Integration (Task 13)
+
+```{r}
+t13 <- task13_dt(integration, celltypes)
+```
+
+### Combined Metadata
+
+```{r}
+head(t13$dt_result$combined_table)
+```
+
+### Counts per Cluster
+
+```{r}
+head(t13$dt_result$counts_per_cluster)
+```
+
+### Normalized Proportions
+
+```{r}
+head(t13$dt_result$normalized_proportions)
+```
+
+### Visualization
+
+```{r, fig.width=10, fig.height=6}
+t13$dt_result$plot
+```
+
+**Interpretation:**\
+This final task links integration clusters to cell-type and tissue origin, providing a clear visualization of how tumor vs normal samples differ in cellular composition.
+
+------------------------------------------------------------------------
+
+# 5. Biological Interpretation
+
+This pipeline produces a biologically coherent, hierarchical dataset:
+
+-   **Clinical layer (Tasks 1–6):** captures patient-level biochemical and physiological context.\
+-   **Genomic layer (Tasks 7–11):** quantifies chromatin accessibility, expression dynamics, and mutation burden.\
+-   **Cohort layer (Task 12):** aligns multi-patient metadata and standardizes sample integration.\
+-   **Single-cell layer (Task 13):** reveals cellular composition differences between normal and tumor tissues.
+
+Together, these steps outline a *multi-omic atlas* of clinical and genomic states, with reproducible statistical summaries suitable for downstream modeling or visualization.
+
+------------------------------------------------------------------------
+
+# 6. Performance and Reproducibility Notes
+
+All operations are implemented using `data.table` for scalability and speed.\
+The workflow uses deterministic operations (`setkey()`, explicit joins, and `.N` summaries), ensuring bitwise reproducibility.
+
+To evaluate efficiency:
+
+```{r}
+system.time({
+  t10 <- task10_dt(peaks, genes)
+})
+```
+
+For large genomics datasets, the use of keyed non-equi joins (`foverlaps`, `roll="nearest"`) provides orders of magnitude improvement compared to base R.
+
+------------------------------------------------------------------------
+
+# 7. Session Info
+
+```{r}
+sessionInfo()
+```
+
+------------------------------------------------------------------------
+
+This vignette demonstrates a fully reproducible, modular workflow using **OctoberProjectNB** — from data ingestion to biologically interpretable results.
